@@ -246,6 +246,12 @@
     flex:none;
   }
   #speakBtn{ bottom:2.2vh; right:2vw; background:#fff; }
+  #speakBtn[aria-busy="true"]{ background:var(--sun); }
+  #readError:not(:empty){
+    position:fixed; bottom:calc(2.2vh + max(52px, 8.5vmin) + 1.5vmin);
+    right:2vw; z-index:5; padding:.5em 1em; border-radius:1em;
+    background:#fff; color:var(--seuss-red-deep); font-weight:600;
+  }
   #backBtn{
     bottom:2.2vh; left:2vw;
     width:max(44px, 6.5vmin); height:max(44px, 6.5vmin);
@@ -382,6 +388,7 @@
     if you change one, update the other to match.
     PHONICS below contains the hard-coded sound groups for every word.
     Keep its keys and spellings in sync too; like also has a split-sound arc.
+    Each word also needs a recording in audio/ with a lowercase filename, e.g. sam.mp3.
   -->
 
   <!-- background whimsy -->
@@ -427,6 +434,7 @@
     </svg>
   </button>
   <button id="speakBtn" class="round-btn" aria-label="Hear the word">🔊</button>
+  <div id="readError" role="status"></div>
   <button id="backBtn" class="round-btn" aria-label="Back to the previous word">↩️</button>
   <button id="skipBtn" aria-label="Skip this word">
     Skip
@@ -603,10 +611,12 @@ function nextWord(){
 
 function prevWord(){
   if (finished || advancing || history.length < 2) return;
+  stopReading();
   deck.push(history.pop());                            // current returns to deck
   current = history[history.length - 1];
   showWord(current);
   updateProgress();
+  if (wantListening) startListening();
 }
 
 function updateProgress(){
@@ -811,6 +821,7 @@ $("finish").addEventListener("click", e => {
    ============================================================ */
 function advance(withParty){
   if (advancing || finished) return;
+  stopReading();
   advancing = true;
   if (withParty) celebrate(); else blip();
   wordEl.classList.remove("pop-in");
@@ -873,7 +884,7 @@ function ensureRec(){
     earText.textContent = "I'm listening…";
   };
   rec.onresult = e => {
-    if (advancing || !current){
+    if (reading || advancing || !current){
       consumed = e.results.length;       // drop speech heard mid-transition
       return;
     }
@@ -901,14 +912,14 @@ function ensureRec(){
     ear.classList.remove("listening");
     if (wantListening && settings.mode === "speech" && !finished){
       setTimeout(() => {
-        if (wantListening && !listening){ try { rec.start(); } catch {} }
+        if (wantListening && !listening) startListening();
       }, 250);
     }
   };
 }
 
 function startListening(){
-  if (!SR || settings.mode !== "speech" || finished) return;
+  if (!SR || settings.mode !== "speech" || finished || reading) return;
   wantListening = true;
   if (listening) return;
   ensureRec();
@@ -934,15 +945,40 @@ $("backBtn").addEventListener("click", e => {
 });
 
 /* ============================================================
-   HEAR-THE-WORD (text-to-speech)
+   HEAR-THE-WORD (prerecorded clips, independent of sound effects)
    ============================================================ */
+let reading = null, readTimeout;
+function stopReading(){
+  clearTimeout(readTimeout);
+  if (reading) reading.pause();
+  reading = null;
+  $("speakBtn").removeAttribute("aria-busy");
+  $("readError").textContent = "";
+}
+
 $("speakBtn").addEventListener("click", e => {
   e.stopPropagation();
-  if (!("speechSynthesis" in window) || !current) return;
-  speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(current);
-  u.rate = 0.75; u.pitch = 1.15; u.lang = "en-GB";
-  speechSynthesis.speak(u);
+  if (!current || advancing || overlay.classList.contains("open")) return;
+  stopReading();
+  const clip = new Audio("audio/" + current.toLowerCase() + ".mp3");
+  reading = clip;
+  $("speakBtn").setAttribute("aria-busy", "true");
+  // Don't let the recogniser count the recording as the child's answer.
+  if (rec && wantListening){
+    earText.textContent = "Listen…";
+    try { rec.abort(); } catch {}
+  }
+  function done(failed){
+    if (reading !== clip) return;         // already skipped or replayed
+    stopReading();
+    if (failed) $("readError").textContent = "Can't play. Tap the speaker to retry.";
+    if (wantListening) startListening();
+  }
+  clip.onended = () => done(false);
+  clip.onerror = () => done(true);
+  readTimeout = setTimeout(() => done(true), 10000);
+  const playback = clip.play();
+  if (playback) playback.catch(() => done(true));
 });
 
 /* ============================================================
@@ -994,6 +1030,7 @@ $("soundSeg").addEventListener("click", e => {
 
 $("gearBtn").addEventListener("click", e => {
   e.stopPropagation();
+  stopReading();
   stopListening();
   overlay.classList.add("open");
 });
@@ -1016,7 +1053,10 @@ overlay.addEventListener("click", e => {
 
 /* pause listening when tab hidden (saves battery on the tablet) */
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) stopListening();
+  if (document.hidden){
+    stopReading();
+    stopListening();
+  }
   else if (settings.mode === "speech" && !overlay.classList.contains("open")) startListening();
 });
 
